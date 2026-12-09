@@ -11,6 +11,7 @@ import type { Transaction, TransactionResult, DatabaseConnection, QueryResult } 
 import { ConnectionPoolManager } from '../pools/connection-pool.js';
 import { readPostgres, readMysql, readSqlServer } from '../runtime/sql-sessions.js';
 import { acquireLease, withDeadline } from '../runtime/lease.js';
+import { mssqlRequest, mssqlTransaction } from '../auth/mssql-driver.js';
 
 interface ActiveTransaction {
   connection: DatabaseConnection;
@@ -64,8 +65,7 @@ export class TransactionManager {
           (c) => c.release()
         );
       } else {
-        const { default: sql } = await import('mssql');
-        client = new sql.Transaction(entry.pool as sql.ConnectionPool);
+        client = mssqlTransaction(entry.pool as sql.ConnectionPool);
       }
       active = {
         connection,
@@ -179,8 +179,7 @@ export class TransactionManager {
       return await readPostgres(active.client as PgPoolClient, query, options);
     if (active.type === 'mysql')
       return await readMysql(active.client as MySqlPoolConnection, query, options);
-    const { default: sql } = await import('mssql');
-    return await readSqlServer(new sql.Request(active.client as sql.Transaction), query, options);
+    return await readSqlServer(mssqlRequest(active.client as sql.Transaction), query, options);
   }
 
   private destroy(active: ActiveTransaction): void {

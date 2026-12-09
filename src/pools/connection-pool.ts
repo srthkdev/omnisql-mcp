@@ -5,6 +5,12 @@ import net from 'node:net';
 import { sqlDialect } from '../policy/analyzer.js';
 import { createHash } from 'node:crypto';
 import { readConnectionProp } from '../auth/connection-props.js';
+import {
+  isWindowsAuthConnection,
+  loadMssqlDriver,
+  registerMssqlDriver,
+  windowsAuthOdbcDriver,
+} from '../auth/mssql-driver.js';
 import { booleanSetting } from '../runtime-config.js';
 import type { Pool as PgPool } from 'pg';
 import type mysql from 'mysql2/promise';
@@ -324,13 +330,28 @@ export class ConnectionPoolManager {
     // loopback address and would read as an ordinary on-prem server.
     const isAzure = (connection.host || host).includes('.database.windows.net');
 
-    const { default: sql } = await import('mssql');
+    const windowsAuth = isWindowsAuthConnection(connection);
+    const sql = await loadMssqlDriver(connection);
+    const trustServerCertificate = booleanSetting(
+      readConnectionProp(connection, 'trustServerCertificate'),
+      'trustServerCertificate',
+      !isAzure
+    );
     const pool = new sql.ConnectionPool({
       server: host,
       port,
       database: connection.database || connection.properties?.database,
-      user: connection.user,
-      password: connection.properties?.password,
+      // Windows authentication logs in as the current user; never send a stored login.
+      ...(windowsAuth
+        ? {
+            driver: windowsAuthOdbcDriver(connection),
+            // The msnodesqlv8 build omits TrustServerCertificate from its ODBC string.
+            beforeConnect: (cfg: { conn_str?: string }) => {
+              if (trustServerCertificate && cfg.conn_str)
+                cfg.conn_str = `${cfg.conn_str.replace(/;?$/, ';')}TrustServerCertificate=yes;`;
+            },
+          }
+        : { user: connection.user, password: connection.properties?.password }),
       pool: {
         min: config.min,
         max: config.max,
@@ -345,13 +366,11 @@ export class ConnectionPoolManager {
           ? (readConnectionProp(connection, 'ssl.serverName', 'sslServerName') ?? connection.host)
           : undefined,
         encrypt: booleanSetting(readConnectionProp(connection, 'encrypt'), 'encrypt', isAzure),
-        trustServerCertificate: booleanSetting(
-          readConnectionProp(connection, 'trustServerCertificate'),
-          'trustServerCertificate',
-          !isAzure
-        ),
+        trustServerCertificate,
+        ...(windowsAuth ? { trustedConnection: true } : {}),
       },
-    });
+    } as import('mssql').config);
+    registerMssqlDriver(pool, sql);
 
     await pool.connect();
 

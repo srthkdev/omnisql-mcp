@@ -21,6 +21,7 @@ import { booleanSetting } from './runtime-config.js';
 import { runJsonCli } from './runtime/cli.js';
 import { Pool as PgPool } from 'pg';
 import { ConnectionPoolManager } from './pools/connection-pool.js';
+import { mssqlRequest, mssqlTransaction } from './auth/mssql-driver.js';
 import type sql from 'mssql';
 import mysql from 'mysql2/promise';
 import type {
@@ -411,7 +412,7 @@ export class WorkspaceClient {
   ): Promise<QueryResult> {
     const entry = await this.poolManager.getPool(connection);
     const pool = entry!.pool as sql.ConnectionPool;
-    return readSqlServer(pool.request(), query, {
+    return readSqlServer(mssqlRequest(pool), query, {
       connection,
       maxRows,
       timeout: connection.limits?.timeoutMs ?? this.timeout,
@@ -567,16 +568,15 @@ export class WorkspaceClient {
     format: 'text' | 'json'
   ): Promise<QueryResult> {
     await this.assertQueryAccess(connection, query, true);
-    const { default: sql } = await import('mssql');
     const entry = await this.poolManager.getPool(connection);
-    const transaction = new sql.Transaction(entry!.pool as sql.ConnectionPool);
+    const transaction = mssqlTransaction(entry!.pool as sql.ConnectionPool);
     await transaction.begin();
     const setting = format === 'json' ? 'SHOWPLAN_XML' : 'SHOWPLAN_TEXT';
     let enabled = false;
     try {
-      await new sql.Request(transaction).batch(`SET ${setting} ON`);
+      await mssqlRequest(transaction).batch(`SET ${setting} ON`);
       enabled = true;
-      const request = new sql.Request(transaction);
+      const request = mssqlRequest(transaction);
       request.arrayRowMode = true;
       const result = await request.batch(query);
       return {
@@ -589,7 +589,10 @@ export class WorkspaceClient {
         executionTime: 0,
       };
     } finally {
-      if (enabled) await new sql.Request(transaction).batch(`SET ${setting} OFF`).catch(() => {});
+      if (enabled)
+        await mssqlRequest(transaction)
+          .batch(`SET ${setting} OFF`)
+          .catch(() => {});
       await transaction.rollback().catch(() => {});
     }
   }

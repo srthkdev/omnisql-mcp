@@ -127,5 +127,8 @@
   "packageManager": "bun@1.4.3",
   "workspaces": [
     "docs-site"
-  ]
+  ],
+  "optionalDependencies": {
+    "msnodesqlv8": "^6.3.0"
+  }
 }

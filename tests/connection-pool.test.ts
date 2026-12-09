@@ -19,6 +19,8 @@ class FakeMssqlPool {
   }
 }
 mock.module('mssql', () => ({ default: { ConnectionPool: FakeMssqlPool } }));
+class FakeOdbcPool extends FakeMssqlPool {}
+mock.module('mssql/msnodesqlv8.js', () => ({ default: { ConnectionPool: FakeOdbcPool } }));
 
 const connection = (driver: string): DatabaseConnection => ({
   id: 'sql-server',
@@ -118,5 +120,39 @@ describe('SQL Server pool dispatch', () => {
   it('keeps file-backed engines out of the SQL Server pool path', async () => {
     expect(await manager().getPool(connection('sqlite'))).toBeNull();
     expect(created).toHaveLength(0);
+  });
+
+  it.if(process.platform === 'win32')(
+    'uses the ODBC build with a trusted connection for Windows authentication',
+    async () => {
+      const target: DatabaseConnection = {
+        ...connection('microsoft'),
+        user: '',
+        properties: { 'auth-model': 'sqlserver_windows', password: 'must-not-be-sent' },
+      };
+      const entry = await manager().getPool(target);
+      expect(entry?.type).toBe('mssql');
+      expect(created[0]).toBeInstanceOf(FakeOdbcPool);
+      expect(created[0].config).toMatchObject({
+        server: 'database.example.invalid',
+        port: 1433,
+        database: 'reports',
+        driver: 'ODBC Driver 17 for SQL Server',
+        options: { trustedConnection: true, trustServerCertificate: true },
+      });
+      expect(created[0].config.user).toBeUndefined();
+      expect(created[0].config.password).toBeUndefined();
+      const cfg = { conn_str: 'Driver={ODBC Driver 17 for SQL Server};Server=x,1433' };
+      (created[0].config.beforeConnect as (c: { conn_str: string }) => void)(cfg);
+      expect(cfg.conn_str).toBe(
+        'Driver={ODBC Driver 17 for SQL Server};Server=x,1433;TrustServerCertificate=yes;'
+      );
+    }
+  );
+
+  it('keeps SQL logins on the default build', async () => {
+    await manager().getPool(connection('microsoft'));
+    expect(created[0]).not.toBeInstanceOf(FakeOdbcPool);
+    expect(created[0].config).toMatchObject({ user: 'report-reader' });
   });
 });
